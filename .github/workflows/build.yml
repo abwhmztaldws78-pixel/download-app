@@ -44,13 +44,7 @@ jobs:
 
       - name: Prepare local files
         run: |
-          if [ ! -f .env ]; then
-            if [ -f .env.example ]; then
-              cp .env.example .env
-            else
-              printf 'GEMINI_API_KEY=\n' > .env
-            fi
-          fi
+          printf 'GEMINI_API_KEY="placeholder"\n' > .env
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
