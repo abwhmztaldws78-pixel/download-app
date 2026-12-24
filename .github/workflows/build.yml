@@ -1,0 +1,115 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack project archive
+        run: |
+          unzip -o UniversalDownloader-github-upload.zip -d .
+          ls -la
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 37 SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.3.1'
+          cache-provider: basic
+
+      - name: Prepare local files
+        run: |
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              printf 'GEMINI_API_KEY=\n' > .env
+            fi
+          fi
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace --no-configuration-cache
+
+      - name: Collect APK
+        id: apk
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" dist/UniversalDownloader-debug.apk
+          ls -lh dist/UniversalDownloader-debug.apk
+          sha256sum dist/UniversalDownloader-debug.apk | tee dist/UniversalDownloader-debug.apk.sha256
+          echo "size_bytes=$(stat -c%s dist/UniversalDownloader-debug.apk)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalDownloader-debug-apk
+          path: |
+            dist/UniversalDownloader-debug.apk
+            dist/UniversalDownloader-debug.apk.sha256
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="أحدث بناء تلقائي من فرع main (commit ${GITHUB_SHA}).
+
+          التثبيت على أندرويد:
+          1. نزّل ملف UniversalDownloader-debug.apk من هذه الصفحة على جوالك.
+          2. افتح الملف، واسمح بالتثبيت من المتصفح/مدير الملفات إذا طلب النظام ذلك.
+          3. اضغط تثبيت. هذا بناء debug موقّع بمفتاح تصحيح، وليس نسخة متجر."
+          if gh release view apk-latest >/dev/null 2>&1; then
+            gh release edit apk-latest \
+              --title "Universal Downloader APK (أحدث بناء)" \
+              --notes "$NOTES"
+          else
+            gh release create apk-latest \
+              --title "Universal Downloader APK (أحدث بناء)" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+          gh release upload apk-latest \
+            dist/UniversalDownloader-debug.apk \
+            dist/UniversalDownloader-debug.apk.sha256 \
+            --clobber
+          gh release view apk-latest
